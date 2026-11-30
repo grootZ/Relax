@@ -37,7 +37,7 @@ set -ex
 set -o pipefail
 
 export WORKDIR="${WORKDIR:-/root/qwen38}"
-export WANDB_API_KEY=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
+export WANDB_API_KEY="${WANDB_API_KEY:=YOUR-KEY}"
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7}"
 export XPU_VISIBLE_DEVICES="${XPU_VISIBLE_DEVICES:-${CUDA_VISIBLE_DEVICES}}"
 # Overridable so the `NUM_ROLLOUT=2 bash ...` smoke path in the header works.
@@ -194,8 +194,6 @@ MISC_ARGS=(
 # No sglang engine in SFT, so the QSA / MTP sglang knobs from the GRPO script
 # are dropped; only the xmlir CPU-fallback switch is still relevant.
 EXTRA_ENV_VARS_JSON="
-    \"XPU_CUPTI_ENABLE_DEVICE\": \"0\",
-    \"XPU_ENABLE_PROFILER_TRACING\": \"1\",
     \"XMLIR_ENABLE_FALLBACK_TO_CPU_BOOL\": \"${XMLIR_ENABLE_FALLBACK_TO_CPU_BOOL:-False}\",
     \"RELAX_PROPAGATE_ENV_VARS\": \"${RELAX_PROPAGATE_ENV_VARS}\""
 
