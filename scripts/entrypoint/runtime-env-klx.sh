@@ -77,6 +77,7 @@ export RUNTIME_ENV_JSON="{
     \"XMLIR_DIST_ASYNC_ISEND_IRECV\": \"false\",
     \"XMLIR_BATCH_PARALLEL\": \"false\",
     \"XMLIR_MATMUL_FAST_MODE\": \"${XMLIR_MATMUL_FAST_MODE:-0}\",
+    \"XMLIR_FC_BIAS_FUSION\": \"1\",
     \"XPU_FORCE_SHARED_DEVICE_CONTEXT\": \"1\",
     \"BKCL_RDMA_PROXY_DISABLE\": \"1\",
     \"BKCL_USE_AR\": \"1\",
