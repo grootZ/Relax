@@ -162,15 +162,36 @@ def _create_train_trace_handler(trace_dir: str, worker_name: str) -> Callable[[t
     return export_trace
 
 
+def _should_enable_device_activity() -> bool:
+    """Return True when this rank should record device-side profiler activity.
+
+    Honors ``XPU_CUPTI_ENABLE_DEVICE=0`` as a rank gate: when set to ``0``,
+    only global rank 0 collects device (CUDA/XPU) activities; all other ranks
+    fall back to CPU-only.  This avoids concurrent CUPTI teardown paths
+    triggering ``cuiLockAssertIsSafeToLock`` deadlocks on the Kunlun XPU
+    driver's ``tools_profiler`` when many ranks stop the profiler
+    simultaneously.
+    """
+    if os.environ.get("XPU_CUPTI_ENABLE_DEVICE", "1") != "0":
+        return True
+    if not torch.distributed.is_initialized():
+        return True
+    return torch.distributed.get_rank(group=torch.distributed.group.WORLD) == 0
+
+
 def _create_torch_profiler(args, name):
     trace_dir = _get_train_trace_dir(args)
     worker_name = f"{name}_{_get_rank_tag()}"
+    activities = [torch.profiler.ProfilerActivity.CPU]
+    if torch.cuda.is_available() and _should_enable_device_activity():
+        activities.append(torch.profiler.ProfilerActivity.CUDA)
     if args.profile_with_stack:
         # Preload the CUPTI monitor to avoid corrupt call stacks (redai-studio/Relax#697).
         # TODO: Remove after upgrading to PyTorch 2.14.0 or newer (pytorch/pytorch#186359).
         with torch.profiler.record_function("relax_profiler_warmup"):
             pass
     return torch.profiler.profile(
+        activities=activities,
         schedule=torch.profiler.schedule(
             # TODO the train_actor and train_log_probs ones may need to have different args to control step
             wait=max(args.profile_step_start - 1, 0),
@@ -179,7 +200,7 @@ def _create_torch_profiler(args, name):
             repeat=1,
         ),
         on_trace_ready=_create_train_trace_handler(trace_dir, worker_name),
-        record_shapes=True,
+        record_shapes=False,
         with_stack=args.profile_with_stack,
         # Kineto exports operator Call stack fields only in verbose mode.
         experimental_config=torch._C._profiler._ExperimentalConfig(verbose=args.profile_with_stack),
