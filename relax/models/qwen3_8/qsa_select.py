@@ -14,7 +14,10 @@ from relax.models.qwen3_8.ops.qsa_selector import (
     _pack_all_candidates_kernel as _pack_all_candidates_kernel,
 )
 from relax.models.qwen3_8.ops.qsa_selector import (
-    _pack_kernel as _pack_kernel,
+    _pack_gather_kernel as _pack_gather_kernel,
+)
+from relax.models.qwen3_8.ops.qsa_selector import (
+    _pack_scatter_kernel as _pack_scatter_kernel,
 )
 from relax.models.qwen3_8.ops.qsa_selector import (
     _score_kernel as _score_kernel,

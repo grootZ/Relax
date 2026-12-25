@@ -18,6 +18,9 @@ from relax.models.qwen3_8.ops.qsa_block_mask import (
     _build_sparse_block_mask as _build_sparse_block_mask,
 )
 from relax.models.qwen3_8.ops.qsa_block_mask import (
+    classify_blocks as classify_blocks,
+)
+from relax.models.qwen3_8.ops.qsa_block_mask import (
     _classify_blocks as _classify_blocks,
 )
 from relax.models.qwen3_8.ops.qsa_block_mask import (

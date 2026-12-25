@@ -5,14 +5,14 @@
 # 8 layers = two 3xGDN + 1xQSA periods and keep the PLE module (HF layers.1), so per-layer kernels
 # and EP traffic match the 40L run while non-layer costs (embedding, LM head, MTP, PLE, vision) do not shrink.
 # Build the checkpoint with:
-#   python3 qwen38_slice_48l_to_8l.py --src /data1/zhujinlei/Qwen4-35B-A3B \
-#       --dst /data1/zhujinlei/Qwen4-35B-A3B-8l --num-layers 8
-#   cp -r /data1/zhujinlei/Qwen4-35B-A3B/tokenizer-compat /data1/zhujinlei/Qwen4-35B-A3B-8l/
+#   python3 qwen38_slice_48l_to_8l.py --src /ssd1/zhujinlei/Qwen4-35B-A3B \
+#       --dst /ssd1/zhujinlei/Qwen4-35B-A3B-8l --num-layers 8
+#   cp -r /ssd1/zhujinlei/Qwen4-35B-A3B/tokenizer-compat /ssd1/zhujinlei/Qwen4-35B-A3B-8l/
 # Optional: PROFILE_STEP=2 traces that step on ranks 0-7; WANDB_API_KEY turns on wandb logging.
 set -euo pipefail
-export WORKDIR="${WORKDIR:-/root/qwen38}"
-export MODEL_DIR=${MODEL_DIR:-/data1/zhujinlei/Qwen4-35B-A3B-8l}
-export DATA_PATH=${DATA_PATH:-/data1/zhujinlei/opensearch_vl/32k/train.jsonl}
+export WORKDIR="${WORKDIR:-/ssd1/zhujinlei/qwen38}"
+export MODEL_DIR=${MODEL_DIR:-/ssd1/zhujinlei/Qwen4-35B-A3B-8l}
+export DATA_PATH=${DATA_PATH:-/ssd1/zhujinlei/opensearch_vl/32k/train.jsonl}
 export RELAX_PROPAGATE_ENV_VARS="CUDA_VISIBLE_DEVICES,XPU_VISIBLE_DEVICES,RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES"
 export XMLIR_USE_HYDRA_LINEAR=${XMLIR_USE_HYDRA_LINEAR:-1}
 export XMLIR_ENABLE_FAST_FC=${XMLIR_ENABLE_FAST_FC:-1}
@@ -44,11 +44,11 @@ import json
 import os
 
 env = {
-    # "MCORE_QSA_SPARSE_BACKEND": "flex",       # -------------------------> ignore
+    "MCORE_QSA_SPARSE_BACKEND": "flex",       # -------------------------> ignore
     # "RELAX_QWEN38_QSA_FUSED_ATTENTION": "triton_v2", # -------------------------> triton
     # "RELAX_QWEN38_QSA_FUSED_SELECTOR": "1",          # -------------------------> triton
     # "RELAX_QWEN38_HC_FUSED_COMBINE": "1",            # -------------------------> triton
-    # "RELAX_QWEN38_QSA_SPARSE_BLOCKMASK": "1",        # -------------------------> triton
+    "RELAX_QWEN38_QSA_SPARSE_BLOCKMASK": "1",        # -------------------------> triton
     # "RELAX_QWEN38_QSA_LOCAL_QUERY": "1",      # -------------------------> ignore
     # "RELAX_QWEN38_QSA_ROUTED_QKV": "1",       # -------------------------> ignore
     "RELAX_QWEN38_QSA_RECOMPUTE_REPLAY": "1",
@@ -56,7 +56,7 @@ env = {
     # "RELAX_QWEN38_QSA_COMMUNITY_BACKEND": "", # -------------------------> ignore
     "QWEN38_PLE_CPU_OFFLOAD": "1",
     "RELAX_QWEN38_PLE_STREAMED": "0",
-    # "RELAX_QWEN38_FLA_CONV_CACHE_REUSE": "1",         # -------------------------> depend triton
+    "RELAX_QWEN38_FLA_CONV_CACHE_REUSE": "1",         # -------------------------> ignore
     "RELAX_SKIP_NONFINITE_GRAD": "0",
     # "NVTE_FLASH_ATTN_V2": "1",                # -------------------------> ignore
     # "NVTE_FLASH_ATTN_V3": "0",                # -------------------------> ignore
@@ -72,6 +72,14 @@ env = {
     "MCORE_FLEX_EP_ASYNC_FINISH": "0",
     "MCORE_FLEX_EP_ALLOCATE_ON_COMM_STREAM": "0",
 }
+for name in (
+    "RELAX_QWEN38_QSA_FUSED_ATTENTION",
+    "RELAX_QWEN38_QSA_FUSED_SELECTOR",
+    "RELAX_QWEN38_HC_FUSED_COMBINE",
+    "RELAX_QWEN38_QSA_SPARSE_BLOCKMASK",
+):
+    if name in os.environ:
+        env[name] = os.environ[name]
 for name in (
     "NCCL_IB_DISABLE",
     "NCCL_SOCKET_IFNAME",
