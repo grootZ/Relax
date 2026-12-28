@@ -11,6 +11,26 @@ import triton.language as tl
 from torch import Tensor
 
 
+# 12 clusters x 64 cores on XPU3; see _grid_or_fixed.
+_XPU_FIXED_GRID = 768
+
+
+def _grid_or_fixed(programs: int) -> int:
+    """Launch grid for a kernel whose programs stride over ``programs`` items.
+
+    The XPU Triton backend keys its compile cache on the concrete grid, so a
+    data-dependent grid recompiles the kernel on nearly every call. Pin one
+    full-device grid there and let each program loop over its items; other
+    backends keep the exact one-item-per-program grid.
+    """
+    try:
+        if triton.runtime.driver.active.get_current_target().backend == "xpu":
+            return _XPU_FIXED_GRID
+    except Exception:  # noqa: BLE001 - driver not yet initialized: keep the exact grid
+        pass
+    return programs
+
+
 @triton.jit(do_not_specialize=["columns", "rows"])
 def _score_kernel(
     scores,

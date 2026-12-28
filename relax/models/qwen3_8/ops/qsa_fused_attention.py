@@ -393,31 +393,48 @@ def _qsa_fused_bwd_dkv(
 
 @triton.jit(do_not_specialize=["inner"])
 def _pack_touched(flags, counts, indices, inner, scan_width: tl.constexpr):
-    """Compact the touched block ids of one classifier row, preserving
-    order."""
+    """Compact the touched block ids of one classifier row, preserving order.
+
+    ``indices`` has ``inner + 1`` columns: XPU3 does not honour masked stores
+    (compacted values came from the wrong lanes), masked loads read garbage on
+    masked lanes and a reduction below 64 lanes is miscompiled, so the row is
+    padded to 64 lanes, loaded through a clamped unmasked address and every
+    lane stores: touched lanes at their prefix offset, the others in the
+    padding column.
+    """
     row = tl.program_id(0)
     columns = tl.arange(0, scan_width)
     valid = columns < inner
-    touched = (tl.load(flags + row * inner + columns, mask=valid, other=0) != 0) & valid
+    touched = (tl.load(flags + row * inner + tl.minimum(columns, inner - 1)) != 0) & valid
     offsets = tl.cumsum(touched.to(tl.int32), 0) - 1
     tl.store(counts + row, tl.sum(touched.to(tl.int32), 0))
-    tl.store(indices + row * inner + offsets, columns, mask=touched)
+    target = tl.where(touched, offsets, inner)
+    tl.store(indices + row * (inner + 1) + target, tl.where(touched, columns, 0))
 
 
 def _pack_both_directions(flags: Tensor) -> tuple[Tensor, Tensor, Tensor, Tensor]:
     """Per query block the touched KV blocks, and per KV block the touching
-    query blocks."""
+    query blocks.
+
+    The index buffers carry one padding column (see ``_pack_touched``); readers
+    use ``shape[1]`` as the row stride.
+    """
     query_blocks, kv_blocks = flags.shape
     kv_counts = torch.empty(query_blocks, device=flags.device, dtype=torch.int32)
-    kv_indices = torch.zeros((query_blocks, kv_blocks), device=flags.device, dtype=torch.int32)
+    kv_indices = torch.zeros((query_blocks, kv_blocks + 1), device=flags.device, dtype=torch.int32)
     _pack_touched[(query_blocks,)](
-        flags, kv_counts, kv_indices, kv_blocks, triton.next_power_of_2(kv_blocks), num_warps=8
+        flags, kv_counts, kv_indices, kv_blocks, max(64, triton.next_power_of_2(kv_blocks)), num_warps=8
     )
     transposed = flags.t().contiguous()
     query_counts = torch.empty(kv_blocks, device=flags.device, dtype=torch.int32)
-    query_indices = torch.zeros((kv_blocks, query_blocks), device=flags.device, dtype=torch.int32)
+    query_indices = torch.zeros((kv_blocks, query_blocks + 1), device=flags.device, dtype=torch.int32)
     _pack_touched[(kv_blocks,)](
-        transposed, query_counts, query_indices, query_blocks, triton.next_power_of_2(query_blocks), num_warps=8
+        transposed,
+        query_counts,
+        query_indices,
+        query_blocks,
+        max(64, triton.next_power_of_2(query_blocks)),
+        num_warps=8,
     )
     return kv_counts, kv_indices, query_counts, query_indices
 
@@ -659,21 +676,7 @@ def build_plan(selection, sequence_length: int, query_ids: Tensor | None = None)
     q_len = sequence_length if query_ids is None else query_ids.numel()
     query_blocks = triton.cdiv(q_len, _BLOCK)
     flags = torch.empty((query_blocks, blocks_per_row), device=selection.positions.device, dtype=torch.uint8)
-    qsa_block_mask._classify_blocks[(query_blocks * blocks_per_row,)](
-        selection.doc_ids,
-        selection.positions,
-        selection.selected_bits,
-        flags,
-        sequence_length,
-        blocks_per_row,
-        selection.bits_per_row,
-        _BLOCK,
-        selection.compress_ratio,
-        query_ids,
-        q_len,
-        query_ids is not None,
-        num_warps=8,
-    )
+    qsa_block_mask.classify_blocks(selection, flags, sequence_length, query_ids)
     kv_counts, kv_indices, query_counts, query_indices = _pack_both_directions(flags)
     bits = selection.selected_bits.view(-1, selection.bits_per_row)
     if selection.bits_per_row % 4:

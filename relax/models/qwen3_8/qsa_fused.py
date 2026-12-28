@@ -33,7 +33,28 @@ def backend():
         from relax.models.qwen3_8.ops import qsa_triton_v3
 
         return qsa_triton_v3
+    if selected == "xmlir":
+        # dense
+        from relax.models.qwen3_8.ops import qsa_xmlir
+
+        return qsa_xmlir
+    if selected == "xfa":
+        # sparse
+        from relax.models.qwen3_8.ops import qsa_xfa
+
+        return qsa_xfa
     return qsa_fused_attention if selected else None
+
+
+_reported_routes: set[str] = set()
+
+
+def _report_route(route: str) -> None:
+    """Log each attention route once per process so a run shows what
+    executed."""
+    if route not in _reported_routes:
+        _reported_routes.add(route)
+        logger.info("QSA attention uses %s", route)
 
 
 def _fused_flex_forward(
@@ -50,7 +71,9 @@ def _fused_flex_forward(
         return qsa_dispatch.block_flex(self, query, key, value, selection, is_thd)
     q, k, v = (x if is_thd else x.squeeze(1) for x in (query, key, value))
     if not _backend.supports(selection, q, k, self.sparse_backend):
+        _report_route("FlexAttention (the fused backend does not support this selection)")
         return qsa_dispatch.block_flex(self, query, key, value, selection, is_thd)
+    _report_route(f"fused backend {_backend.__name__.rsplit('.', 1)[-1]}")
     plan = qsa_cp._cached("fused_plan", self, lambda: _backend.build_plan(selection, q.shape[0]))
     output = _backend.qsa_fused_attention(q, k, v, selection, plan, None, self.softmax_scale)
     sequence_length, heads, width = output.shape

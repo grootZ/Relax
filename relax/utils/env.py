@@ -148,7 +148,7 @@ class _QSAFusedAttentionProperty(EnvProperty):
 
     def parse(self, raw: Optional[str]) -> Any:
         value = raw.strip().lower() if raw is not None else ""
-        if value in ("triton_v2", "triton_v3"):
+        if value in ("triton_v2", "triton_v3", "xmlir", "xfa"):
             return value
         if value == "triton":
             return True
