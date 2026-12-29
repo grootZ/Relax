@@ -13,6 +13,7 @@ from typing import Any, Callable
 
 import torch
 import torch.nn.functional as F
+from torch.autograd.function import once_differentiable
 
 from relax.utils.env import Envs
 
@@ -36,6 +37,80 @@ def gated_residual_mix(
     # Match native MCore and the Triton path: project in parameter dtype,
     # then evaluate the gate in FP32.
     inject = None if inject_weight is None else 2.0 * torch.sigmoid(F.linear(xn, inject_weight).float() / n)
+    return block_input, inject
+
+
+class _StreamNorm(torch.autograd.Function):
+    """``(x * rstd * (1 + w0)).to(dtype)`` over the ``n`` stream rows on the XMLIR kernels."""
+
+    @staticmethod
+    def forward(ctx, x: torch.Tensor, w0: torch.Tensor, n: int, eps: float) -> torch.Tensor:
+        xn, rstd = torch.ops.custom_ops.hc_read_norm_fwd(x, w0, n, eps)
+        ctx.save_for_backward(x, w0, rstd)
+        ctx.n = n
+        return xn
+
+    @staticmethod
+    @once_differentiable
+    def backward(ctx, grad: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None, None, None]:
+        x, w0, rstd = ctx.saved_tensors
+        dx, dw0 = torch.ops.custom_ops.hc_read_norm_bwd(grad.contiguous(), x, w0, rstd, ctx.n)
+        # The eager weight gradient is the fp32 sum cast back to the parameter dtype.
+        return dx, dw0.to(w0.dtype) if ctx.needs_input_grad[1] else None, None, None
+
+
+class _GatedMean(torch.autograd.Function):
+    """``mean_i(sigmoid(logits_i) * xn_i)`` with its two gradients on the XMLIR kernels."""
+
+    @staticmethod
+    def forward(ctx, xn: torch.Tensor, logits: torch.Tensor, n: int) -> torch.Tensor:
+        ctx.save_for_backward(xn, logits)
+        ctx.n = n
+        return torch.ops.custom_ops.hc_read_mix_fwd(xn, logits, n)
+
+    @staticmethod
+    @once_differentiable
+    def backward(ctx, grad: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, None]:
+        xn, logits = ctx.saved_tensors
+        dxn, dlogits = torch.ops.custom_ops.hc_read_mix_bwd(grad.contiguous(), xn, logits, ctx.n)
+        return dxn, dlogits, None
+
+
+@lru_cache(maxsize=8)
+def xmlir_read_available(dtype: torch.dtype, width: int) -> bool:
+    ops = getattr(torch.ops, "custom_ops", None)
+    if ops is None or not hasattr(ops, "hc_read_norm_fwd"):
+        return False
+    # Norm kernels stream 256-element (128 for fp32) chunks, mix kernels 64.
+    return width % (128 if dtype == torch.float32 else 256) == 0 and width % 64 == 0
+
+
+def xmlir_mix(
+    x: torch.Tensor,
+    norm_weight: torch.Tensor,
+    down_weight: torch.Tensor,
+    up_weight: torch.Tensor,
+    inject_weight: torch.Tensor | None,
+    n: int,
+    eps: float,
+) -> tuple[torch.Tensor, torch.Tensor | None]:
+    """``gated_residual_mix`` with the stream norm and gated mean on XMLIR device kernels.
+
+    Inductor is a no-op on XPU, so the eager expression pays for every fp32
+    intermediate; the two reductions and the gated mean each run as one pass
+    here. The projections stay ordinary GEMMs.
+    """
+    width = x.shape[-1] // n
+    x2 = x.reshape(-1, n * width)
+    xn = _StreamNorm.apply(x2, norm_weight.reshape(-1), n, eps)
+    down = F.silu(F.linear(xn, down_weight).float() / n)
+    gate = F.linear(down.to(xn.dtype), up_weight).float()
+    block_input = _GatedMean.apply(xn, gate, n).reshape(*x.shape[:-1], width)
+    inject = None
+    if inject_weight is not None:
+        # Keep the eager [..., n] layout: the eager projection sees the 3-D xn.
+        gate_in = F.linear(xn, inject_weight).float()
+        inject = (2.0 * torch.sigmoid(gate_in / n)).reshape(*x.shape[:-1], n)
     return block_input, inject
 
 
@@ -201,6 +276,13 @@ def fused_mix(self: Any, hidden_states: torch.Tensor) -> tuple[torch.Tensor, tor
         from relax.models.qwen3_8.ops.hc_triton_mix import triton_mix
 
         fn = triton_mix
+    elif (
+        Envs.RELAX_QWEN38_HC_XMLIR_READ
+        and hidden_states.dtype == torch.bfloat16
+        and width % self.n == 0
+        and xmlir_read_available(hidden_states.dtype, width // self.n)
+    ):
+        fn = xmlir_mix
     else:
         fn = compiled_mix(fixed_width)
     if os.environ.get("RELAX_QWEN38_HC_RECOMPUTE", "0") == "1" and torch.is_grad_enabled():
